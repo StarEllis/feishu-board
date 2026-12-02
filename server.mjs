@@ -91,7 +91,7 @@ async function startLogin() {
   S.login = { step: "auth", url: null, error: null };
   emit("auth", authView());
   try {
-    if (!S.bin) throw new Error("未找到 lark-cli，请把 lark-cli.exe 放到 bin\\ 目录");
+    if (!S.bin) throw new Error("未找到 lark-cli，安装方法见 README");
     const cur = await refreshAuth();
     if (!cur.app) {
       S.login = { ...S.login, step: "config" };

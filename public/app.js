@@ -730,7 +730,7 @@ function renderAuth() {
     <h2>连接飞书</h2>
     <p>用你本人的飞书账号授权一次，看板就能读取你所在群的消息。</p>
     <ul><li>只申请只读权限：读群列表、读群消息、读消息里的图片</li><li>不需要把机器人拉进群，不会发任何消息</li><li>凭据由 lark-cli 存在本机，不经过别的服务器</li></ul>
-    ${!auth.cli ? `<p class="err">没找到 lark-cli。把 lark-cli.exe 放进项目的 bin 目录后刷新页面。</p>` : ""}
+    ${!auth.cli ? `<p class="err">没找到 lark-cli。按 README 安装好后重启看板。</p>` : ""}
     ${busy ? `<p>${L.step === "config" ? "正在浏览器里创建只读应用…" : "已在浏览器打开授权页，完成后这里会自动继续。"}</p>${L.url ? `<a href="${esc(L.url)}" target="_blank" rel="noopener noreferrer">没自动打开？点这里：${esc(L.url)}</a>` : ""}
       <button type="button" class="btn" data-act="login-cancel">取消</button>`
       : `<button type="button" class="btn primary" data-act="login" ${auth.cli ? "" : "disabled"}>授权飞书</button>`}

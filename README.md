@@ -2,7 +2,16 @@
 
 在浏览器里多列盯飞书群：用你本人的飞书账号**只读**消息（经官方 `lark-cli`），不进群、不发消息。
 
-## 启动
+## macOS
+
+1. 装 [Node.js](https://nodejs.org) 20 以上版本。
+2. 装 lark-cli：`npm install -g @larksuite/cli`
+3. 下载本项目（推荐 `git clone`），双击 `start.command`；或在终端进入项目目录后运行 `./start.command`。
+4. 浏览器打开页面后点「授权飞书」。
+
+如果是下载的 zip，macOS 可能拦截双击：在终端运行 `zsh start.command` 即可。macOS 下没有托盘图标和开机自启（下面的 `.vbs` / `.ps1` / `.bat` 只用于 Windows）。
+
+## Windows
 
 **推荐**：双击 `启动看板.vbs`。不弹黑窗口，右下角托盘出现看板图标：双击图标打开页面，右键可「查看运行日志 / 重启服务 / 退出」。日志写在 `data\server.log`。重复双击只会打开页面，不会再起一份。
 
