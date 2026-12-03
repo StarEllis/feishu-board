@@ -105,7 +105,7 @@ kbd { font-family: var(--mono); font-size: 11px; padding: 3px 6px; border-radius
 .tk-box::-webkit-scrollbar { display: none; }
 .tk-box.dragging { cursor: grabbing; user-select: none; }
 .tk-box.dragging .tk-ev { pointer-events: none; }
-.tk-track { list-style: none; margin: 0; padding: 0 0 0 12px; display: flex; gap: 20px; width: max-content; }
+.tk-track { list-style: none; margin: 0; padding: 0 40px 0 24px; display: flex; gap: 20px; width: max-content; }
 .tk-ev::after { content: ""; width: 1px; height: 16px; margin-left: 12px; background: var(--line); }
 .tk-time { font-family: var(--mono); font-size: 11px; color: var(--muted); }
 .tk-kind { height: 20px; padding: 0 6px; border-radius: 5px; display: inline-flex; align-items: center; font-size: 11px; font-weight: 700; background: var(--chip); color: var(--sub); }

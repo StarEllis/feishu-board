@@ -490,6 +490,8 @@ function detailHtml(d) {
 
 // ---------- 实盘播报条 ----------
 const fmtNum = (n, d = 2) => (n == null || !isFinite(n) ? "—" : n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }));
+// 价格：不到 1 的按 5 位有效数字显示，免得小币种变成 0.00
+const fmtPrice = (n) => (n && Math.abs(n) < 1 ? n.toLocaleString("en-US", { maximumSignificantDigits: 5 }) : fmtNum(n));
 const fmtSigned = (n, d = 2) => (n == null || !isFinite(n) ? "—" : `${n > 0 ? "+" : ""}${fmtNum(n, d)}`);
 const pnlCls = (n) => (n > 0 ? "gain" : n < 0 ? "loss" : "");
 function fmtDur(ms) {
@@ -524,9 +526,9 @@ function renderTicker() {
           return `<button type="button" class="tk-pos" data-act="trade" data-chat="${esc(tr.chatId)}" data-key="${esc(p.key)}" title="点开看这笔持仓">
             <b>${esc(p.coin)}</b>${sideTag(p)}<span class="tk-pnl ${pnlCls(p.float)}">${fmtSigned(p.float)}</span>
             <span class="tk-pct ${pnlCls(p.float)}">${p.floatPct == null ? "" : `${fmtSigned(p.floatPct)}%`}</span>
-            ${breakEven(p) == null ? "" : `<span class="tk-mute" title="开仓均价 ${fmtNum(p.entry)}，已实现 ${fmtSigned(p.realized)} USDT 摊到剩余 ${fmtNum(p.qty)} ${esc(p.unit)} 上">保本 ${fmtNum(breakEven(p))}</span>`}
+            ${breakEven(p) == null ? "" : `<span class="tk-mute" title="开仓均价 ${fmtPrice(p.entry)}，已实现 ${fmtSigned(p.realized)} USDT 摊到剩余 ${fmtNum(p.qty)} ${esc(p.unit)} 上">保本 ${fmtPrice(breakEven(p))}</span>`}
             ${d == null ? "" : `<span class="tk-mute">距强平 ${d.toFixed(d < 10 ? 1 : 0)}%</span>`}
-            ${p.est ? `<span class="tk-live" title="按 ${esc(tr.liveSrc)} 标记价 ${fmtNum(p.mark)} 实时计算，${fmtTime(tr.liveAt)} 更新；仓位来自群里 ${fmtTime(tr.snapAt)} 的播报"><span class="dot"></span>实时</span>` : ""}</button>`;
+            ${p.est ? `<span class="tk-live" title="按 ${esc(tr.liveSrc)} 标记价 ${fmtPrice(p.mark)} 实时计算，${fmtTime(tr.liveAt)} 更新；仓位来自群里 ${fmtTime(tr.snapAt)} 的播报"><span class="dot"></span>实时</span>` : ""}</button>`;
         }).join("")
       : `<span class="tk-flat"><b>空仓</b>${tr.flatSince ? `<span class="tk-mute">已 ${fmtDur(Date.now() - tr.flatSince)}</span>` : ""}</span>`;
     return `<div class="tk-pin">${name}${body}</div>`;
@@ -539,17 +541,17 @@ function renderTicker() {
   renderTicker.sig = sig;
   if (!evs.length) { $("#tkBox").innerHTML = `<span class="tk-empty">还没有开平仓记录，正在往回翻群消息…</span>`; return; }
   const many = traders.length > 1;
-  const item = (e, hidden) => {
+  const item = (e) => {
     const close = /平/.test(e.action);
     const lev = /杠杆\s*(\d+x)\s*[-→~至]\s*(\d+x)/i.exec(e.action);
     const reduce = !close && /减/.test(e.action);
     const add = !close && !reduce && /加/.test(e.action);
     const label = close ? "平仓" : lev ? "调杠杆" : add ? "加仓" : reduce ? "减仓" : /开/.test(e.action) ? "开仓" : e.action;
-    const det = close ? `${fmtNum(e.qty)} ${esc(e.unit)} · 平 ${fmtNum(e.price)}`
+    const det = close ? `${fmtNum(e.qty)} ${esc(e.unit)} · 平 ${fmtPrice(e.price)}`
       : lev ? `${lev[1]} → ${lev[2]} · ${fmtNum(e.qty)} ${esc(e.unit)}`
-      : (add || reduce) && e.prevQty != null ? `${fmtNum(e.prevQty)} → ${fmtNum(e.qty)} ${esc(e.unit)} · ${reduce ? `减 @ ${fmtNum(e.price)}` : `均价 ${fmtNum(e.entry)}`}`
-      : `${fmtNum(e.qty)} ${esc(e.unit)} @ ${fmtNum(e.entry)}`;
-    return `<li><button type="button" class="tk-ev" data-act="trade" data-chat="${esc(e.chatId)}" data-id="${esc(e.id)}"${hidden ? ' tabindex="-1"' : ""}>
+      : (add || reduce) && e.prevQty != null ? `${fmtNum(e.prevQty)} → ${fmtNum(e.qty)} ${esc(e.unit)} · ${reduce ? `减 @ ${fmtPrice(e.price)}` : `均价 ${fmtPrice(e.entry)}`}`
+      : `${fmtNum(e.qty)} ${esc(e.unit)} @ ${fmtPrice(e.entry)}`;
+    return `<li><button type="button" class="tk-ev" data-act="trade" data-chat="${esc(e.chatId)}" data-id="${esc(e.id)}">
       <span class="tk-time">${fmtTime(e.at).replace(/^(\d\d:\d\d):\d\d$/, "$1")}</span>
       <span class="tk-kind${close || lev || reduce ? "" : " open"}">${many ? `${esc(e.who)} ` : ""}${label}</span>
       <b>${esc(e.coin)}</b>${sideTag(e)}
@@ -557,10 +559,8 @@ function renderTicker() {
       ${(close || reduce) && e.realized != null ? `<span class="tk-pnl ${pnlCls(e.realized)}" style="font-size:12px">${reduce ? "已实现 " : ""}${fmtSigned(e.realized)}${e.realizedPct == null ? "" : ` (${fmtSigned(e.realizedPct)}%)`}</span>` : ""}
     </button></li>`;
   };
-  // 内容复制一份接在后面，滚到一半无缝回到开头；复制的那份读屏跳过
-  const track = evs.map((e) => item(e, false)).join("") + evs.map((e) => item(e, true).replace("<li>", '<li aria-hidden="true">')).join("");
   const box = $("#tkBox"), keep = box.scrollLeft;
-  box.innerHTML = `<ol class="tk-track" aria-label="最近开平仓">${track}</ol>`;
+  box.innerHTML = `<ol class="tk-track" aria-label="最近开平仓">${evs.map(item).join("")}</ol>`;
   box.scrollLeft = keep;
   tk.pos = keep;
 }
@@ -635,12 +635,12 @@ function tradeHtml(d) {
       </figure>
       <dl class="t-stats">
         ${stat("数量", `${fmtNum(base.qty)} ${esc(base.unit || "")}`)}
-        ${stat("开仓均价", fmtNum(base.entry))}
-        ${!closed && breakEven(p) != null ? stat("保本价", fmtNum(breakEven(p))) : ""}
-        ${stat(closed ? "平仓价格" : "标记价格", fmtNum(closed ? d.close.price : p.mark ?? p.price))}
+        ${stat("开仓均价", fmtPrice(base.entry))}
+        ${!closed && breakEven(p) != null ? stat("保本价", fmtPrice(breakEven(p))) : ""}
+        ${stat(closed ? "平仓价格" : "标记价格", fmtPrice(closed ? d.close.price : p.mark ?? p.price))}
         ${stat("保证金", fmtNum(p.margin))}
         ${stat("实际杠杆", p.realLev ? `${p.realLev}x` : "—")}
-        ${stat("强平价格", fmtNum(p.liq))}
+        ${stat("强平价格", fmtPrice(p.liq))}
         ${stat("最大浮盈", fmtSigned(d.maxUp), pnlCls(d.maxUp))}
         ${stat("最大浮亏", d.maxDown == null ? "—" : fmtSigned(Math.min(0, d.maxDown)), pnlCls(Math.min(0, d.maxDown ?? 0)))}
       </dl>
@@ -650,27 +650,23 @@ function tradeHtml(d) {
   </div>`;
 }
 
-// 滚动播报：自动往左走；鼠标放上去停下，滚轮或按住拖动可以前后翻，松开 3 秒后继续走
-const tk = { pos: 0, last: 0, hover: false, resumeAt: 0, drag: null, moved: false };
-const tkHalf = (box) => (box.querySelector(".tk-track")?.scrollWidth ?? 0) / 2;
-function tkWrap(box) {
-  // 内容复制了一份：滚过一半就跳回等价位置，往回翻到头就跳到后半段，两个方向都能无限翻
-  const half = tkHalf(box);
-  if (half <= 0) return;
-  if (box.scrollLeft >= half) box.scrollLeft -= half;
-  else if (box.scrollLeft < 1) box.scrollLeft += half;
-  tk.pos = box.scrollLeft;
-}
+// 滚动播报：自动往左走，到最旧一条停 3 秒再回到最新；鼠标放上去停下，滚轮或按住拖动可以前后翻，两头到底就停，松开 3 秒后继续走
+const tk = { pos: 0, last: 0, hover: false, resumeAt: 0, endAt: 0, drag: null, moved: false };
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
 function tkFrame(ts) {
   const box = $("#tkBox");
   const dt = tk.last ? Math.min(100, ts - tk.last) / 1000 : 0;
   tk.last = ts;
   if (box && !tk.hover && !tk.drag && Date.now() > tk.resumeAt && !reduceMotion.matches && !P.tickerMini && box.querySelector(".tk-track")) {
-    tk.pos += 40 * dt; // 每秒 40px
-    const half = tkHalf(box);
-    if (half > 0 && tk.pos >= half) tk.pos -= half;
-    box.scrollLeft = tk.pos;
+    const max = box.scrollWidth - box.clientWidth;
+    if (max > 0 && tk.pos >= max - 1) {
+      tk.endAt ||= Date.now();
+      if (Date.now() - tk.endAt > 3000) { tk.endAt = 0; tk.pos = box.scrollLeft = 0; }
+    } else if (max > 0) {
+      tk.endAt = 0;
+      tk.pos = Math.min(max, tk.pos + 40 * dt); // 每秒 40px
+      box.scrollLeft = tk.pos;
+    }
   }
   requestAnimationFrame(tkFrame);
 }
@@ -685,10 +681,11 @@ requestAnimationFrame(tkFrame);
   box.addEventListener("wheel", (e) => {
     e.preventDefault();
     box.scrollLeft += Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-    tkWrap(box);
+    tk.pos = box.scrollLeft;
     hold();
   }, { passive: false });
-  box.addEventListener("scroll", () => { if (!tk.drag) { if (box.scrollLeft < 1 || box.scrollLeft >= tkHalf(box)) tkWrap(box); else tk.pos = box.scrollLeft; } });
+  // 触摸滑动、键盘聚焦带来的滚动要同步位置；自动滚动自己的取整误差忽略
+  box.addEventListener("scroll", () => { if (!tk.drag && Math.abs(box.scrollLeft - tk.pos) > 1) tk.pos = box.scrollLeft; });
   box.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
     tk.drag = { x: e.clientX, left: box.scrollLeft, id: e.pointerId };
@@ -698,11 +695,7 @@ requestAnimationFrame(tkFrame);
     if (!tk.drag) return;
     const dx = e.clientX - tk.drag.x;
     if (!tk.moved && Math.abs(dx) > 4) { tk.moved = true; box.classList.add("dragging"); box.setPointerCapture(tk.drag.id); }
-    if (tk.moved) {
-      box.scrollLeft = tk.drag.left - dx;
-      const half = tkHalf(box);
-      if (half > 0 && (box.scrollLeft < 1 || box.scrollLeft >= half)) { tkWrap(box); tk.drag.left = box.scrollLeft + dx; }
-    }
+    if (tk.moved) box.scrollLeft = tk.drag.left - dx;
   });
   const end = () => {
     if (!tk.drag) return;

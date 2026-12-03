@@ -21,7 +21,7 @@ const TRADER_EVERY_MS = 20_000; // 实盘播报群（每分钟一条快照）单
 const SERIES_KEEP = 4 * 1440;   // 浮盈曲线最多留 4 天的分钟点
 const LIVE_EVERY_MS = 30_000;   // 播报停了以后，自己按交易所标记价重算持仓的间隔
 const SNAP_STALE_MS = 60_000;     // 群里现在只在开/加/平仓后发持仓，平时都按实时标记价算
-const TRADER_PARSER_V = 2;        // 解析规则变了就清掉旧的开平仓记录，重新往回翻
+const TRADER_PARSER_V = 3;        //解析规则变了就重新往回翻，按消息 ID 覆盖旧的开平仓记录
 mkdirSync(IMG_DIR, { recursive: true });
 
 const log = (...a) => console.log(new Date().toLocaleTimeString("zh-CN", { hour12: false }), ...a);
@@ -47,7 +47,7 @@ const S = {
 };
 for (const a of S.addrs.values()) a.mentions ??= [];
 for (const tr of S.traders.values()) {
-  if (tr.v !== TRADER_PARSER_V) { tr.events = []; tr.backfilled = false; tr.v = TRADER_PARSER_V; }
+  if (tr.v !== TRADER_PARSER_V) { tr.backfilled = false; tr.v = TRADER_PARSER_V; }
   tr.live = null;
 }
 
@@ -205,13 +205,17 @@ function recordTrade(chatId, msg, live) {
       if (tr.series.length > 1 && tr.series.at(-2).t > t.at) tr.series.sort((a, b) => a.t - b.t);
       if (tr.series.length > SERIES_KEEP) tr.series.splice(0, tr.series.length - SERIES_KEEP);
     }
-  } else if (!tr.events.some((e) => e.id === msg.id)) {
+  } else {
     const ev = { id: msg.id, at: t.at, action: t.action, ...t.pos };
-    applySignal(tr, ev);
-    tr.events.push(ev);
-    tr.events.sort((a, b) => a.at - b.at);
-    if (tr.events.length > 300) tr.events.shift();
-    if (live) emit("trade", { chatId, name: tr.name, ev });
+    const i = tr.events.findIndex((e) => e.id === msg.id);
+    if (i >= 0) tr.events[i] = ev;
+    else {
+      applySignal(tr, ev);
+      tr.events.push(ev);
+      tr.events.sort((a, b) => a.at - b.at);
+      if (tr.events.length > 300) tr.events.shift();
+      if (live) emit("trade", { chatId, name: tr.name, ev });
+    }
   }
   if (!tr.backfilled) void backfill(chatId);
   save();
