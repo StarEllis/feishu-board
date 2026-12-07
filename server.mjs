@@ -21,7 +21,8 @@ const TRADER_EVERY_MS = 20_000; // 实盘播报群（每分钟一条快照）单
 const SERIES_KEEP = 4 * 1440;   // 浮盈曲线最多留 4 天的分钟点
 const LIVE_EVERY_MS = 30_000;   // 播报停了以后，自己按交易所标记价重算持仓的间隔
 const SNAP_STALE_MS = 60_000;     // 群里现在只在开/加/平仓后发持仓，平时都按实时标记价算
-const TRADER_PARSER_V = 3;        //解析规则变了就重新往回翻，按消息 ID 覆盖旧的开平仓记录
+const TRADER_MIN_MSGS = 3;        // 一个群里至少出现这么多条播报格式的消息，才认作实盘播报群
+const TRADER_PARSER_V = 3;        // 解析规则变了就重新往回翻，按消息 ID 覆盖旧的开平仓记录
 mkdirSync(IMG_DIR, { recursive: true });
 
 const log = (...a) => console.log(new Date().toLocaleTimeString("zh-CN", { hour12: false }), ...a);
@@ -191,13 +192,23 @@ function recordText(msg) {
 // ---------- 实盘播报 ----------
 const posKey = (p) => `${p.coin}|${p.long ? "L" : "S"}`;
 const backfilling = new Set();
+const tradeCand = new Map(); // chatId -> 已见过的播报格式消息 id；凑够 TRADER_MIN_MSGS 条才认作实盘播报群
 
 /** 识别并记录一条实盘播报；不是播报返回 false */
 function recordTrade(chatId, msg, live) {
   const t = parseTrade(msg.text, msg.ts);
   if (!t) return false;
   let tr = S.traders.get(chatId);
-  if (!tr) { tr = { name: t.trader, snap: null, events: [], series: [], backfilled: false, v: TRADER_PARSER_V }; S.traders.set(chatId, tr); }
+  if (!tr) {
+    // 普通群里有人转贴一两条持仓，不能就此把这个群当成实盘播报群（会一直按旧持仓算浮盈）
+    const seen = tradeCand.get(chatId) ?? new Set();
+    seen.add(msg.id);
+    tradeCand.set(chatId, seen);
+    if (seen.size < TRADER_MIN_MSGS) return false;
+    tradeCand.delete(chatId);
+    tr = { name: t.trader, snap: null, events: [], series: [], backfilled: false, v: TRADER_PARSER_V };
+    S.traders.set(chatId, tr);
+  }
   if (t.kind === "snapshot") {
     if (!tr.snap || t.at >= tr.snap.at) { tr.snap = { at: t.at, positions: t.positions, totals: t.totals }; tr.live = null; }
     if (!tr.series.some((p) => p.t === t.at)) {
