@@ -259,6 +259,14 @@ kbd { font-family: var(--mono); font-size: 11px; padding: 3px 6px; border-radius
 .scrim { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; padding: 0; background: var(--scrim); backdrop-filter: blur(3px); cursor: default; }
 .dialog { position: relative; width: 100%; max-width: 920px; max-height: calc(100vh - 48px); display: flex; flex-direction: column; border-radius: 22px; background: var(--card); border: 1px solid var(--line); box-shadow: var(--shadow); overflow: hidden; animation: pop .18s ease-out; }
 @keyframes pop { from { transform: translateY(8px) scale(.985); opacity: 0; } to { transform: none; opacity: 1; } }
+#qAll { flex: none; width: auto; padding: 0 10px; font-size: 12px; white-space: nowrap; }
+.dialog.found { max-width: 720px; }
+.found-head { display: flex; align-items: center; gap: 12px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.found-head h2 { flex: 1; min-width: 0; margin: 0; font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.found-head .d-close { align-self: center; background: var(--chip); }
+.found-list { min-height: 0; overflow-y: auto; padding: 14px 20px 20px; display: flex; flex-direction: column; gap: 12px; background: var(--bg); }
+.found-list > * { flex: none; }
+.found-chat { font-size: 12px; font-weight: 700; color: var(--sub); margin-bottom: 4px; }
 .d-head { display: flex; flex-wrap: wrap; align-items: center; gap: 16px; padding: 22px 24px; background: var(--amber-soft); border-bottom: 1px solid var(--amber-line); }
 .d-ico { width: 56px; height: 56px; border-radius: 50%; background: var(--amber); color: var(--card); font-size: 22px; font-weight: 700; display: grid; place-items: center; flex: none; box-shadow: 0 0 0 4px var(--card); overflow: hidden; }
 .d-ico img { width: 100%; height: 100%; object-fit: cover; }

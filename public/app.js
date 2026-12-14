@@ -279,6 +279,50 @@ function msgHtml(m, tmap) {
   </article>`;
 }
 
+// ---------- 全部群搜索 ----------
+// 输入时只过滤看板上已加载的消息；回车才去飞书搜所有群（含没上板的和历史消息）
+let found = null; // { q, items, next }
+async function openSearch(more) {
+  const query = more ? found?.q : $("#q").value.trim();
+  if (!query) return;
+  sel = null;
+  const box = $("#modal");
+  box.hidden = false;
+  if (!more) {
+    found = { q: query, items: [], next: "" };
+    box.innerHTML = `<button type="button" class="scrim" data-act="close-modal" aria-label="关闭搜索结果"></button><div class="dialog found" role="dialog" aria-modal="true"><div class="loading">正在搜索全部群…</div></div>`;
+  }
+  const mine = found;
+  // 等结果的时候弹窗可能已经关了，或换成了别的内容
+  const stale = () => found !== mine || !box.querySelector(".dialog.found");
+  try {
+    const d = await api(`/api/search?${new URLSearchParams({ q: mine.q, page: more ? mine.next : "" })}`);
+    if (stale()) return;
+    mine.items.push(...d.items);
+    mine.next = d.next;
+    const top = box.querySelector(".found-list")?.scrollTop ?? 0;
+    box.querySelector(".dialog").outerHTML = searchHtml(mine);
+    if (more) box.querySelector(".dialog").style.animation = "none"; // 翻页时别重播弹出动画
+    box.querySelector(".found-list").scrollTop = top;
+    if (!more) box.querySelector(".d-close").focus();
+  } catch (e) {
+    if (stale()) return;
+    if (more) { box.querySelector('[data-act="search-more"]').disabled = false; toast(`搜索失败：${e.message}`); }
+    else box.querySelector(".dialog").innerHTML = `<div class="loading">搜索失败：${esc(e.message)}</div>`;
+  }
+}
+
+function searchHtml({ q: query, items, next }) {
+  const tm = tokenMap();
+  const list = items.map((m) => `<div><div class="found-chat">${esc(m.chatName)}</div>${msgHtml(m, tm)}</div>`).join("");
+  return `<div class="dialog found" role="dialog" aria-modal="true" aria-label="全部群搜索结果">
+    <div class="found-head"><h2>全部群里的“${esc(query)}”</h2><span class="muted small">${items.length ? `${items.length} 条` : ""}</span>
+      <button type="button" class="d-close" data-act="close-modal" aria-label="关闭搜索结果">${ICON.x}</button></div>
+    <div class="found-list">${list || `<div class="loading">没有搜到</div>`}
+      ${next ? `<button type="button" class="btn" data-act="search-more">加载更多</button>` : ""}</div>
+  </div>`;
+}
+
 function bars(list) {
   const now = Date.now(), bins = new Array(20).fill(0);
   for (const m of list) {
@@ -758,6 +802,7 @@ document.addEventListener("click", async (e) => {
     case "trade": openTrade(t.dataset.chat, t.dataset.id, t.dataset.key); break;
     case "detail": openDetail(t.dataset.addr); break;
     case "close-modal": closeDetail(); break;
+    case "search-more": t.disabled = true; openSearch(true); break;
     case "range": range = id; if (sel) openDetail(sel); break;
     case "img": {
       const lb = $("#lightbox");
@@ -800,7 +845,9 @@ function applySide() {
 applySide();
 $("#sideBtn").addEventListener("click", () => { P.sideHidden = !P.sideHidden; savePrefs(); applySide(); });
 $("#themeBtn").addEventListener("click", () => { P.theme = P.theme === "dark" ? "light" : "dark"; savePrefs(); applyTheme(); schedule("board", "radar", "side"); });
-$("#q").addEventListener("input", (e) => { q = e.target.value.trim(); schedule("board"); });
+$("#q").addEventListener("input", (e) => { q = e.target.value.trim(); $("#qAll").hidden = !q; schedule("board"); });
+$("#q").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); openSearch(); } }); // 输入法选词的回车不算
+$("#qAll").addEventListener("click", () => openSearch());
 $("#sideQ").addEventListener("input", (e) => { sideQ = e.target.value.trim(); schedule("side"); });
 $("#kwForm").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -810,7 +857,7 @@ $("#kwForm").addEventListener("submit", (e) => {
 });
 document.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("#q").focus(); }
-  if (e.key === "Escape") { if (!$("#lightbox").hidden) { $("#lightbox").hidden = true; } else if (sel) closeDetail(); }
+  if (e.key === "Escape") { if (!$("#lightbox").hidden) { $("#lightbox").hidden = true; } else if (!$("#modal").hidden) closeDetail(); }
 });
 
 // 飞书已清掉的图片：换成一行说明，不留破图

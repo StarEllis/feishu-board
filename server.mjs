@@ -566,6 +566,16 @@ const server = http.createServer(async (req, res) => {
       for (const id of S.board) chats[id] = withParents(S.msgs.get(id) ?? []);
       return send(res, 200, { board: S.board, chats, radar: radarView(), status: statusView(), auth: authView(), traders: tradersView() });
     }
+    if (p === "/api/search") {
+      const q = (url.searchParams.get("q") ?? "").trim();
+      if (!q) return send(res, 200, { items: [], next: "" });
+      const found = await lark.searchMessages(S.bin, q, url.searchParams.get("page") ?? "");
+      const names = new Map(S.chats.map((c) => [c.id, c.name]));
+      const items = found.items
+        .map((m) => ({ ...lark.renderMessage(m, m.chat_id, S.auth.openId), chatName: names.get(m.chat_id) ?? "未知群" }))
+        .sort((a, b) => b.ts - a.ts);
+      return send(res, 200, { items, next: found.next });
+    }
     if (p === "/api/trade") {
       const d = tradeDetail(url.searchParams.get("chat") ?? "", url.searchParams.get("id"), url.searchParams.get("key"));
       return d ? send(res, 200, d) : send(res, 404, { error: "没找到这笔交易" });
