@@ -576,6 +576,17 @@ const server = http.createServer(async (req, res) => {
         .sort((a, b) => b.ts - a.ts);
       return send(res, 200, { items, next: found.next });
     }
+    if (p === "/api/context") {
+      const chat = url.searchParams.get("chat") ?? "", ts = Number(url.searchParams.get("ts"));
+      if (!/^oc_\w+$/.test(chat) || !ts) return send(res, 400, { error: "bad request" });
+      const byId = new Map((await lark.listAround(S.bin, chat, ts)).filter((m) => m.msg_type !== "system").map((m) => [m.message_id, lark.renderMessage(m, chat, S.auth.openId)]));
+      const items = [...byId.values()].sort((a, b) => b.ts - a.ts);
+      for (const m of items) {
+        const q = m.parentId && byId.get(m.parentId);
+        if (q) m.quote = `${q.sender}：${q.text || "[图片]"}`.slice(0, 120);
+      }
+      return send(res, 200, { items });
+    }
     if (p === "/api/trade") {
       const d = tradeDetail(url.searchParams.get("chat") ?? "", url.searchParams.get("id"), url.searchParams.get("key"));
       return d ? send(res, 200, d) : send(res, 404, { error: "没找到这笔交易" });

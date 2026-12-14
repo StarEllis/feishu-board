@@ -312,9 +312,47 @@ async function openSearch(more) {
   }
 }
 
+// 长消息（比如群总结）只截出关键词附近的一段，并标出关键词
+function snippet(text, query) {
+  const flat = text.replace(/\s+/g, " ").trim();
+  const from = Math.max(0, flat.toLowerCase().indexOf(query.toLowerCase()) - 60);
+  const re = new RegExp(`(${query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")})`, "gi");
+  const body = flat.slice(from, from + 180).split(re).map((s, i) => (i % 2 ? `<mark>${esc(s)}</mark>` : esc(s))).join("");
+  return `${from ? "…" : ""}${body}${from + 180 < flat.length ? "…" : ""}`;
+}
+
+// 点搜索结果：看这条消息在群里的前后文
+async function openContext(i) {
+  const mine = found, hit = mine.items[i], box = $("#modal");
+  mine.top = box.querySelector(".found-list").scrollTop;
+  box.querySelector(".dialog").outerHTML = `<div class="dialog ctx" role="dialog" aria-modal="true"><div class="loading">正在读取前后消息…</div></div>`;
+  const view = box.querySelector(".dialog");
+  const head = `<div class="found-head"><button type="button" class="btn" data-act="found-back">返回结果</button><h2>${esc(hit.chatName)}</h2>
+    <button type="button" class="d-close" data-act="close-modal" aria-label="关闭">${ICON.x}</button></div>`;
+  try {
+    const d = await api(`/api/context?${new URLSearchParams({ chat: hit.chatId, ts: hit.ts })}`);
+    if (!view.isConnected) return; // 等的时候弹窗已经关了或换了内容
+    const items = d.items.some((m) => m.id === hit.id) ? d.items : [...d.items, hit].sort((a, b) => b.ts - a.ts);
+    const tm = tokenMap();
+    view.style.animation = "none";
+    view.innerHTML = `${head}<div class="found-list">${items.map((m) => (m.id === hit.id ? `<div class="ctx-hit">${msgHtml(m, tm)}</div>` : msgHtml(m, tm))).join("")}</div>`;
+    view.querySelector(".ctx-hit").scrollIntoView({ block: "center" });
+  } catch (e) {
+    if (view.isConnected) view.innerHTML = `${head}<div class="loading">读取失败：${esc(e.message)}</div>`;
+  }
+}
+
+function backToResults() {
+  const box = $("#modal");
+  box.querySelector(".dialog").outerHTML = searchHtml(found);
+  box.querySelector(".dialog").style.animation = "none";
+  box.querySelector(".found-list").scrollTop = found.top ?? 0;
+}
+
 function searchHtml({ q: query, items, next }) {
-  const tm = tokenMap();
-  const list = items.map((m) => `<div><div class="found-chat">${esc(m.chatName)}</div>${msgHtml(m, tm)}</div>`).join("");
+  const list = items.map((m, i) => `<button type="button" class="found-item" data-act="found-open" data-i="${i}" title="看这条消息的前后文">
+    <span class="found-meta"><b>${esc(m.chatName)}</b><span>${esc(m.sender)}</span><time>${fmtTime(m.ts)}</time></span>
+    <span class="found-text">${m.text ? snippet(m.text, query) : "[图片]"}</span></button>`).join("");
   return `<div class="dialog found" role="dialog" aria-modal="true" aria-label="全部群搜索结果">
     <div class="found-head"><h2>全部群里的“${esc(query)}”</h2><span class="muted small">${items.length ? `${items.length} 条` : ""}</span>
       <button type="button" class="d-close" data-act="close-modal" aria-label="关闭搜索结果">${ICON.x}</button></div>
@@ -803,6 +841,8 @@ document.addEventListener("click", async (e) => {
     case "detail": openDetail(t.dataset.addr); break;
     case "close-modal": closeDetail(); break;
     case "search-more": t.disabled = true; openSearch(true); break;
+    case "found-open": openContext(Number(t.dataset.i)); break;
+    case "found-back": backToResults(); break;
     case "range": range = id; if (sel) openDetail(sel); break;
     case "img": {
       const lb = $("#lightbox");
