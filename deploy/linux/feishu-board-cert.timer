@@ -1,0 +1,10 @@
+[Unit]
+Description=Check Feishu Board certificate after boot and twice daily
+
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=12h
+RandomizedDelaySec=2min
+
+[Install]
+WantedBy=timers.target

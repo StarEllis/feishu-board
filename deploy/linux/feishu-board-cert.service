@@ -1,0 +1,16 @@
+[Unit]
+Description=Renew Feishu Board private HTTPS certificate
+After=network-online.target tailscaled.service
+Wants=network-online.target tailscaled.service
+ConditionPathExists=/etc/feishu-board/https-host
+
+[Service]
+Type=oneshot
+ExecStart=/opt/feishu-board/deploy/linux/renew-cert.sh
+UMask=0077
+TimeoutStartSec=150
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/etc/feishu-board/tls
+NoNewPrivileges=true

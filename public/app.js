@@ -1,18 +1,23 @@
 // 飞书群看板 · 前端（无框架）。数据来自本机 server.mjs：/api/feed 首屏 + /api/events 推送。
+import { connectAlerts } from "./alerts.js";
 
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
 // ---------- 本地偏好 ----------
 const PREF_KEY = "feishu-board-prefs";
+export const phoneLayout = matchMedia("(max-width: 760px), (max-width: 1000px) and (max-height: 540px)");
 const P = Object.assign(
   { theme: matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light", widths: {}, coll: {}, keywords: ["抄底", "全仓"], lastRead: {}, filter: "all", sideTab: "all", radarTab: "all", notify: false, sideHidden: false, tickerMini: false },
   (() => { try { return JSON.parse(localStorage.getItem(PREF_KEY)) ?? {}; } catch { return {}; } })(),
 );
 const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify(P)); } catch { /* 隐私模式 */ } };
+// 手机默认使用浅色卡片，手动切换后独立记住选择。
+const currentTheme = () => phoneLayout.matches ? (P.phoneTheme || "light") : P.theme;
 
 // ---------- 运行时状态 ----------
 let auth = {}, chats = [], board = [], status = { errors: {} }, radar = { tokens: [], texts: [] }, traders = [];
+const desktopEnabled = () => status.pushEnabled !== false && P.notify;
 const feed = {};          // chatId -> 消息（新→旧）
 const flashIds = new Set();
 let sel = null;           // 弹窗里的地址
@@ -26,7 +31,7 @@ const TINTS_D = [["#1A2838", "#8EB8EC"], ["#33201A", "#EDA58A"], ["#1C2A1A", "#9
 function tint(id) {
   let h = 0;
   for (const ch of String(id)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  const [bg, fg] = (P.theme === "dark" ? TINTS_D : TINTS_L)[h % 6];
+  const [bg, fg] = (currentTheme() === "dark" ? TINTS_D : TINTS_L)[h % 6];
   return `background:${bg};color:${fg}`;
 }
 const initial = (s) => (Array.from(String(s || "?").replace(/^[\s【\[（(]+/, ""))[0] || "?").toUpperCase();
@@ -65,7 +70,23 @@ function toast(t) {
   toast.t = setTimeout(() => { el.hidden = true; }, 1600);
 }
 async function copy(text) {
-  try { await navigator.clipboard.writeText(text); toast("已复制地址"); } catch { toast("复制失败"); }
+  try {
+    // 通过 Tailscale 的 HTTP 地址打开时，Safari 可能不提供 Clipboard API。
+    if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+    else {
+      const field = document.createElement("textarea");
+      field.value = text;
+      field.readOnly = true;
+      field.style.cssText = "position:fixed;inset:0;opacity:0;font-size:16px";
+      document.body.append(field);
+      try {
+        field.select();
+        field.setSelectionRange(0, text.length);
+        if (!document.execCommand("copy")) throw Error();
+      } finally { field.remove(); }
+    }
+    toast("已复制地址");
+  } catch { window.prompt("长按复制地址", text); }
 }
 async function api(path, opts) {
   const r = await fetch(path, opts);
@@ -139,8 +160,9 @@ const ICON = {
 
 // ---------- 渲染：主题 / 顶栏 ----------
 function applyTheme() {
-  document.documentElement.dataset.theme = P.theme;
-  $("#themeBtn").innerHTML = P.theme === "dark" ? ICON.sun : ICON.moon;
+  const theme = currentTheme();
+  document.documentElement.dataset.theme = theme;
+  $("#themeBtn").innerHTML = theme === "dark" ? ICON.sun : ICON.moon;
 }
 
 function renderTop() {
@@ -148,10 +170,16 @@ function renderTop() {
   const c = $("#newCount");
   c.textContent = n;
   c.classList.toggle("hot", n > 0);
+  $("#newBtn").disabled = !n;
+  $("#newBtn").setAttribute("aria-label", `${n} 条新消息，全部标为已读`);
+  $("#phoneNewCount").hidden = !n;
+  $("#phoneNewCount").textContent = n > 99 ? "99+" : n;
+  $("#phoneFilter").setAttribute("aria-label", n ? `筛选与关键词，${n} 条新消息` : "筛选与关键词");
   document.title = n ? `(${n}) 飞书群看板` : "飞书群看板";
   const nb = $("#notifyBtn");
-  nb.setAttribute("aria-pressed", String(P.notify));
-  nb.textContent = P.notify ? "桌面提醒：开" : "桌面提醒：关";
+  nb.disabled = status.pushEnabled === false;
+  nb.setAttribute("aria-pressed", String(desktopEnabled()));
+  nb.textContent = nb.disabled ? "桌面提醒已停用" : P.notify ? "桌面提醒：开" : "桌面提醒：关";
   const pill = $("#statusPill"), r = status.round ?? {};
   const bad = !auth.loggedIn || r.error;
   pill.classList.toggle("bad", !!bad);
@@ -161,6 +189,7 @@ function renderTop() {
 
 function renderFilters() {
   const all = board.flatMap((id) => feed[id] ?? []);
+  $("#phoneFilter").classList.toggle("filtered", P.filter !== "all");
   $("#filters").innerHTML = FILTERS.map(([id, label, fn]) =>
     `<button type="button" class="chip" data-act="filter" data-id="${id}" aria-pressed="${P.filter === id}">${label}<span>${all.filter(fn).length}</span></button>`).join("");
   $("#keywords").innerHTML = P.keywords.map((k, i) =>
@@ -379,7 +408,7 @@ function colHtml(id, idx, tmap) {
   const list = all.filter((m) => fn(m) && matchesQuery(m));
   const n = freshCount(id);
   const err = status.errors?.[id];
-  if (P.coll[id]) {
+  if (!phoneLayout.matches && P.coll[id]) {
     return `<button type="button" class="strip" data-act="expand" data-id="${esc(id)}" aria-label="展开 ${esc(name)}">
       <span class="col-av" style="${tint(id)};width:32px;height:32px;font-size:13px">${esc(groupInitial(name))}</span>
       ${n ? `<span class="count">${n}</span>` : ""}<span class="vname">${esc(name)}</span>
@@ -389,7 +418,7 @@ function colHtml(id, idx, tmap) {
   let lastFresh = -1;
   list.forEach((m, i) => { if (isFresh(m)) lastFresh = i; });
   const body = list.map((m, i) => msgHtml(m, tmap) + (i === lastFresh && i < list.length - 1 ? `<div class="divider" style="display:flex;align-items:center;gap:8px;font-size:11px;font-weight:600;color:var(--green)"><span style="flex:1;height:1px;background:var(--green)"></span>以上为新消息<span style="flex:1;height:1px;background:var(--green)"></span></div>` : "")).join("");
-  return `<div class="col-head" draggable="true" data-drag="${esc(id)}">
+  return `<div class="col-head" draggable="${!phoneLayout.matches}" data-drag="${esc(id)}">
       <div class="col-title">${ICON.grip}<div class="col-av" style="${tint(id)}">${esc(groupInitial(name))}</div>
         <div class="col-name"><h2><span class="idx">${String(idx + 1).padStart(2, "0")}</span>${esc(name)}</h2>
           <div class="col-sync${err ? " err" : ""}" title="${esc(err ?? "")}"><span class="dot"></span><span>${err ? esc(err.slice(0, 40)) : `${all.length} 条 · ${b.rate} 条/分`}</span></div></div>
@@ -419,7 +448,7 @@ function renderColumn(id) {
   }
   const listEl = el.querySelector(".col-list");
   const top = listEl?.scrollTop ?? 0, h = listEl?.scrollHeight ?? 0;
-  el.classList.toggle("collapsed", !!P.coll[id]);
+  el.classList.toggle("collapsed", !phoneLayout.matches && !!P.coll[id]);
   el.style.flexBasis = P.coll[id] ? "" : `${P.widths[id] ?? 300}px`;
   el.setAttribute("aria-label", chatName(id));
   el.innerHTML = colHtml(id, board.indexOf(id), tokenMap());
@@ -431,7 +460,13 @@ function renderBoard() {
   const boardEl = $("#board");
   for (const el of [...boardEl.querySelectorAll(".col[data-id]")]) if (!board.includes(el.dataset.id)) el.remove();
   for (const id of board) renderColumn(id);
-  for (const id of board) boardEl.appendChild(boardEl.querySelector(`.col[data-id="${CSS.escape(id)}"]`));
+  // 保持未换位的列不动，避免同步消息时打断阅读。
+  let prev = $("#radar");
+  for (const id of board) {
+    const col = boardEl.querySelector(`.col[data-id="${CSS.escape(id)}"]`);
+    if (col !== prev.nextElementSibling) prev.after(col);
+    prev = col;
+  }
   let empty = $("#boardEmpty");
   if (!board.length) {
     if (!empty) {
@@ -439,9 +474,9 @@ function renderBoard() {
       empty.id = "boardEmpty";
       empty.className = "col";
       empty.style.cssText = "border-style:dashed;display:grid;place-items:center;padding:24px;text-align:center;color:var(--muted)";
-      empty.textContent = "在左侧勾选想盯的群，放到看板上";
       boardEl.appendChild(empty);
     }
+    empty.textContent = phoneLayout.matches ? "点左上角的群列表，勾选想看的群" : "在左侧勾选想盯的群，放到看板上";
   } else empty?.remove();
 }
 
@@ -459,6 +494,7 @@ function schedule(...parts) {
     if (p.has("side")) renderSide();
     renderFilters();
     renderTop();
+    renderGroupNav();
   });
 }
 
@@ -591,14 +627,16 @@ const liqDist = (p) => {
   return p.liq && px ? (Math.abs(px - p.liq) / px) * 100 : null;
 };
 
+const tickerFolded = () => phoneLayout.matches ? P.phoneTickerMini !== false : P.tickerMini;
 function renderTicker() {
   const el = $("#ticker");
   el.hidden = !traders.length;
   if (!traders.length) return;
-  el.classList.toggle("tk-mini", P.tickerMini);
+  const folded = tickerFolded();
+  el.classList.toggle("tk-mini", folded);
   const fold = $("#tkFold");
-  fold.setAttribute("aria-expanded", String(!P.tickerMini));
-  fold.setAttribute("aria-label", P.tickerMini ? "展开滚动播报" : "收起滚动播报");
+  fold.setAttribute("aria-expanded", String(!folded));
+  fold.setAttribute("aria-label", folded ? "展开滚动播报" : "收起滚动播报");
 
   $("#tkPins").innerHTML = traders.map((tr) => {
     const name = `<span class="tk-name" title="${tr.snapAt ? `最新快照 ${fmtTime(tr.snapAt)}` : ""}"><span class="dot"></span>${esc(tr.chatName || tr.name)}</span>`;
@@ -618,7 +656,7 @@ function renderTicker() {
 
   // 滚动部分只在开平仓记录变化时重建，免得每分钟的快照把动画打断
   const evs = traders.flatMap((tr) => tr.events.map((e) => ({ ...e, chatId: tr.chatId, who: tr.name }))).sort((a, b) => b.at - a.at).slice(0, 12);
-  const sig = `${P.tickerMini}|${evs.map((e) => e.id).join(",")}`;
+  const sig = `${folded}|${evs.map((e) => e.id).join(",")}`;
   if (renderTicker.sig === sig) return;
   renderTicker.sig = sig;
   if (!evs.length) { $("#tkBox").innerHTML = `<span class="tk-empty">还没有开平仓记录，正在往回翻群消息…</span>`; return; }
@@ -739,7 +777,7 @@ function tkFrame(ts) {
   const box = $("#tkBox");
   const dt = tk.last ? Math.min(100, ts - tk.last) / 1000 : 0;
   tk.last = ts;
-  if (box && !tk.hover && !tk.drag && Date.now() > tk.resumeAt && !reduceMotion.matches && !P.tickerMini && box.querySelector(".tk-track")) {
+  if (box && document.body.dataset.page === "board" && !tk.hover && !tk.drag && Date.now() > tk.resumeAt && !reduceMotion.matches && !tickerFolded() && box.querySelector(".tk-track")) {
     const max = box.scrollWidth - box.clientWidth;
     if (max > 0 && tk.pos >= max - 1) {
       tk.endAt ||= Date.now();
@@ -792,24 +830,57 @@ requestAnimationFrame(tkFrame);
   box.addEventListener("click", (e) => { if (tk.moved) { e.stopPropagation(); e.preventDefault(); tk.moved = false; } }, true);
 }
 
-$("#tkFold").addEventListener("click", () => { P.tickerMini = !P.tickerMini; savePrefs(); renderTicker.sig = null; renderTicker(); });
+$("#tkFold").addEventListener("click", () => {
+  if (phoneLayout.matches) P.phoneTickerMini = !tickerFolded();
+  else P.tickerMini = !P.tickerMini;
+  savePrefs();
+  renderTicker();
+});
 
 // ---------- 授权 ----------
+function loginLinks(login) {
+  if (!login.url) return "<p>正在获取飞书授权链接…</p>";
+  let url;
+  try { url = new URL(login.url); } catch { return '<p class="err">授权链接无效，请取消后重试。</p>'; }
+  if (url.protocol !== "https:" || !/(^|\.)(feishu\.cn|larksuite\.com)$/.test(url.hostname)) {
+    return '<p class="err">无法确认授权链接来自飞书，请取消后重试。</p>';
+  }
+  const link = (href, label, primary = false) =>
+    `<a class="btn${primary ? " primary" : ""}" href="${esc(href)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  const setup = login.step === "config";
+  const browserLabel = setup ? "在浏览器中创建飞书应用" : "在此浏览器中授权";
+  if (!url.hostname.endsWith(".feishu.cn")) return link(url.href, browserLabel, true);
+  const client = new URL("https://applink.feishu.cn/client/web_url/open");
+  client.searchParams.set("mode", "window");
+  client.searchParams.set("url", url.href);
+  return `${link(client.href, setup ? "用飞书客户端创建应用" : "用飞书客户端授权", true)}${link(url.href, browserLabel)}`;
+}
+
 function renderAuth() {
   const el = $("#authOverlay");
-  if (auth.loggedIn) { el.hidden = true; el.innerHTML = ""; return; }
+  const notice = $("#syncNotice");
+  notice.hidden = !!auth.loggedIn;
+  notice.innerHTML = auth.remote
+    ? "飞书未连接，当前显示已保存的记录。请从看板管理页重新授权。"
+    : '正在显示已保存的记录。<button class="btn" data-act="login">授权飞书</button>';
+  if (auth.loggedIn || auth.remote || el.dataset.dismissed === "yes") {
+    el.hidden = true;
+    el.innerHTML = "";
+    return;
+  }
   const L = auth.login ?? {};
   const busy = L.step === "auth" || L.step === "config";
   el.hidden = false;
   el.innerHTML = `<div class="scrim" style="backdrop-filter:blur(6px)"></div><div class="auth-card">
     <h2>连接飞书</h2>
-    <p>用你本人的飞书账号授权一次，看板就能读取你所在群的消息。</p>
-    <ul><li>只申请只读权限：读群列表、读群消息、读消息里的图片</li><li>不需要把机器人拉进群，不会发任何消息</li><li>凭据由 lark-cli 存在本机，不经过别的服务器</li></ul>
+    <p>${auth.user ? `上次授权的账号是 <strong>${esc(auth.user)}</strong>。请使用有应用权限的账号，确认后看板会自动同步。` : "使用有应用权限的飞书账号授权，确认后看板会自动同步。"}</p>
+    <ul><li>看板只读取群列表、群消息和图片</li><li>无需把机器人拉进群，看板不会发消息</li><li>飞书 CLI 会将凭据保存在运行看板的电脑或服务器上</li></ul>
     ${!auth.cli ? `<p class="err">没找到 lark-cli。按 README 安装好后重启看板。</p>` : ""}
-    ${busy ? `<p>${L.step === "config" ? "正在浏览器里创建只读应用…" : "已在浏览器打开授权页，完成后这里会自动继续。"}</p>${L.url ? `<a href="${esc(L.url)}" target="_blank" rel="noopener noreferrer">没自动打开？点这里：${esc(L.url)}</a>` : ""}
+    ${busy ? `${loginLinks(L)}
       <button type="button" class="btn" data-act="login-cancel">取消</button>`
       : `<button type="button" class="btn primary" data-act="login" ${auth.cli ? "" : "disabled"}>授权飞书</button>`}
     ${L.step === "error" ? `<p class="err">${esc(L.error)}</p>` : ""}
+    <button type="button" class="btn" data-act="view-cache">先看已保存的记录</button>
     ${auth.error && !busy ? `<p class="err">${esc(auth.error)}</p>` : ""}
   </div>`;
 }
@@ -851,7 +922,8 @@ document.addEventListener("click", async (e) => {
       break;
     }
     case "close-img": $("#lightbox").hidden = true; $("#lightbox").innerHTML = ""; break;
-    case "login": await api("/api/login", { method: "POST" }).catch((err) => toast(err.message)); break;
+    case "view-cache": $("#authOverlay").dataset.dismissed = "yes"; renderAuth(); break;
+    case "login": delete $("#authOverlay").dataset.dismissed; renderAuth(); await api("/api/login", { method: "POST" }).catch((err) => toast(err.message)); break;
     case "login-cancel": await api("/api/login/cancel", { method: "POST" }).catch(() => {}); break;
     case "refresh-chats": chats = await api("/api/chats?refresh=1").catch(() => chats); schedule("side", "board"); toast("群列表已刷新"); break;
   }
@@ -876,17 +948,44 @@ $("#notifyBtn").addEventListener("click", async () => {
   savePrefs();
   renderTop();
 });
+let drawerOpen = false;
 function applySide() {
-  $(".app").classList.toggle("side-off", P.sideHidden);
+  const overlay = phoneLayout.matches && drawerOpen;
+  const hidden = phoneLayout.matches ? !drawerOpen : P.sideHidden;
+  $(".app").classList.toggle("side-off", hidden);
+  $(".main").inert = overlay;
   const b = $("#sideBtn");
-  b.setAttribute("aria-expanded", String(!P.sideHidden));
-  b.setAttribute("aria-label", P.sideHidden ? "显示群列表" : "隐藏群列表");
+  b.setAttribute("aria-expanded", String(!hidden));
+  b.setAttribute("aria-label", hidden ? "显示群列表" : "隐藏群列表");
+  b.setAttribute("aria-controls", "sidePanel");
+}
+function closeDrawer() {
+  if (!drawerOpen) return;
+  drawerOpen = false;
+  applySide();
+  $("#sideBtn").focus({preventScroll:true});
 }
 applySide();
-$("#sideBtn").addEventListener("click", () => { P.sideHidden = !P.sideHidden; savePrefs(); applySide(); });
-$("#themeBtn").addEventListener("click", () => { P.theme = P.theme === "dark" ? "light" : "dark"; savePrefs(); applyTheme(); schedule("board", "radar", "side"); });
+$("#sideBtn").addEventListener("click", () => {
+  if (phoneLayout.matches) drawerOpen = true;
+  else { P.sideHidden = !P.sideHidden; savePrefs(); }
+  applySide();
+  if (drawerOpen) $("#sideClose").focus({preventScroll:true});
+});
+$("#sideMask").addEventListener("click", closeDrawer);
+$("#sideClose").addEventListener("click", closeDrawer);
+$("#phoneFilter").addEventListener("click", (e) => {
+  const open = $(".main").classList.toggle("show-filters");
+  e.currentTarget.setAttribute("aria-expanded", String(open));
+});
+$("#themeBtn").addEventListener("click", () => {
+  P[phoneLayout.matches ? "phoneTheme" : "theme"] = currentTheme() === "dark" ? "light" : "dark";
+  savePrefs();
+  applyTheme();
+  schedule("board", "radar", "side");
+});
 $("#q").addEventListener("input", (e) => { q = e.target.value.trim(); $("#qAll").hidden = !q; schedule("board"); });
-$("#q").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); openSearch(); } }); // 输入法选词的回车不算
+$("#q").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) { e.preventDefault(); if (phoneLayout.matches) e.target.blur(); openSearch(); } }); // 输入法选词的回车不算
 $("#qAll").addEventListener("click", () => openSearch());
 $("#sideQ").addEventListener("input", (e) => { sideQ = e.target.value.trim(); schedule("side"); });
 $("#kwForm").addEventListener("submit", (e) => {
@@ -897,7 +996,7 @@ $("#kwForm").addEventListener("submit", (e) => {
 });
 document.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("#q").focus(); }
-  if (e.key === "Escape") { if (!$("#lightbox").hidden) { $("#lightbox").hidden = true; } else if (!$("#modal").hidden) closeDetail(); }
+  if (e.key === "Escape") { if (!$("#lightbox").hidden) { $("#lightbox").hidden = true; } else if (!$("#modal").hidden) closeDetail(); else closeDrawer(); }
 });
 
 // 飞书已清掉的图片：换成一行说明，不留破图
@@ -915,6 +1014,91 @@ document.addEventListener("error", (e) => {
 // 拖动换列
 let dragId = null;
 const boardEl = $("#board");
+
+// 手机上每次显示一个群。群切换只影响当前设备，不会调整电脑端看板的顺序。
+const groupNav = $("#groupNav");
+const fullSearch = $("#q").placeholder;
+let groupSignature = "";
+function groupIds() { return [...(board.length ? board : ["empty"]), "radar"]; }
+function showActiveGroup(id) {
+  for (const col of boardEl.children) {
+    const key = col.dataset.id || (col.id === "radar" ? "radar" : "empty");
+    col.classList.toggle("show-group", key === id);
+  }
+  for (const button of groupNav.children) {
+    const active = button.dataset.group === id;
+    button.setAttribute("aria-pressed", String(active));
+    if (!active) continue;
+    const left = button.offsetLeft, right = left + button.offsetWidth;
+    if (left < groupNav.scrollLeft) groupNav.scrollLeft = left;
+    else if (right > groupNav.scrollLeft + groupNav.clientWidth) groupNav.scrollLeft = right - groupNav.clientWidth;
+  }
+}
+function renderGroupNav() {
+  if (!phoneLayout.matches) return;
+  const items = groupIds().map(id => [id, id === "radar" ? "地址雷达" : id === "empty" ? "群消息" : chatName(id), freshCount(id)]);
+  const sig = JSON.stringify(items);
+  if (sig === groupSignature) return;
+  groupSignature = sig;
+  groupNav.innerHTML = items.map(([id,name,n]) =>
+    `<button type="button" data-group="${esc(id)}" aria-label="${esc(name)}"><span>${esc(name)}</span>${n ? `<b>${n > 99 ? "99+" : n}</b>` : ""}</button>`).join("");
+  restoreGroup();
+}
+function restoreGroup() {
+  if (!phoneLayout.matches) return;
+  const ids = groupIds();
+  showActiveGroup(ids.includes(P.mobileGroup) ? P.mobileGroup : ids[0]);
+}
+function chooseGroup(id) {
+  if (!id || !phoneLayout.matches) return;
+  if (id !== P.mobileGroup) { P.mobileGroup = id; savePrefs(); }
+  showActiveGroup(id);
+}
+groupNav.addEventListener("click", e => chooseGroup(e.target.closest("[data-group]")?.dataset.group));
+// 仅识别明确的横向轻扫，保留消息的纵向滚动、双指缩放和屏幕边缘的系统手势。
+let swipeStart;
+boardEl.addEventListener("touchstart", e => {
+  const t = e.touches[0];
+  swipeStart = phoneLayout.matches && e.touches.length === 1 && t.clientX > 24 && t.clientX < innerWidth - 24
+    ? { x:t.clientX, y:t.clientY, at:e.timeStamp } : null;
+}, {passive:true});
+boardEl.addEventListener("touchcancel", () => { swipeStart = null; }, {passive:true});
+boardEl.addEventListener("touchend", e => {
+  const start = swipeStart;
+  swipeStart = null;
+  if (!start || e.touches.length || e.timeStamp - start.at > 700) return;
+  const t = e.changedTouches[0];
+  const dx = t.clientX - start.x, dy = t.clientY - start.y;
+  if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.6) return;
+  const ids = groupIds();
+  const current = Math.max(0, ids.indexOf(P.mobileGroup));
+  chooseGroup(ids[current + (dx < 0 ? 1 : -1)]);
+}, {passive:true});
+new ResizeObserver(restoreGroup).observe(boardEl);
+function adaptLayout() {
+  drawerOpen = false;
+  applyTheme();
+  applySide();
+  $("#q").placeholder = phoneLayout.matches ? "搜索消息、发送人" : fullSearch;
+  groupSignature = "";
+  renderTicker();
+  schedule("board", "radar", "side");
+}
+phoneLayout.addEventListener("change", adaptLayout);
+adaptLayout();
+
+// Safari 打开键盘后，动态视口高度有时仍包含被键盘遮住的区域。
+function fitKeyboard() {
+  const viewport = window.visualViewport;
+  const editing = phoneLayout.matches && viewport && viewport.scale === 1 &&
+    document.activeElement instanceof HTMLInputElement && innerHeight - viewport.height > 100;
+  document.body.classList.toggle("editing", !!editing);
+  if (editing) document.body.style.setProperty("--editing-height", viewport.height + "px");
+}
+window.visualViewport?.addEventListener("resize", fitKeyboard);
+document.addEventListener("focusin", fitKeyboard);
+document.addEventListener("focusout", fitKeyboard);
+
 boardEl.addEventListener("dragstart", (e) => {
   const h = e.target.closest?.("[data-drag]");
   if (!h) return;
@@ -985,13 +1169,13 @@ boardEl.addEventListener("keydown", (e) => {
 
 // ---------- 数据 ----------
 function notify(m) {
-  if (!P.notify || !("Notification" in window) || Notification.permission !== "granted") return;
+  if (!desktopEnabled() || !("Notification" in window) || Notification.permission !== "granted") return;
   const n = new Notification(`${chatName(m.chatId)} · ${m.sender}`, { body: m.text.slice(0, 120), tag: m.id, silent: false });
   n.onclick = () => { window.focus(); n.close(); };
 }
 
-async function loadAll() {
-  const f = await api("/api/feed");
+async function loadAll(feedRequest = api("/api/feed")) {
+  const f = await feedRequest;
   auth = f.auth; board = f.board; radar = f.radar; status = f.status; traders = f.traders ?? [];
   renderTicker();
   for (const [id, list] of Object.entries(f.chats)) feed[id] = list;
@@ -1004,6 +1188,7 @@ async function loadAll() {
 
 function connect() {
   const es = new EventSource("/api/events");
+  connectAlerts(es, desktopEnabled);
   es.addEventListener("msgs", (ev) => {
     const { chatId, items } = JSON.parse(ev.data);
     const list = feed[chatId] ?? [];
@@ -1014,7 +1199,7 @@ function connect() {
     for (const m of fresh) if (isFresh(m)) {
       flashIds.add(m.id);
       setTimeout(() => flashIds.delete(m.id), 2000);
-      if (hasKw(m) || m.mention) notify(m);
+      if (!m.isEagleSignal && (hasKw(m) || m.mention)) notify(m);
     }
     schedule(`col:${chatId}`, "side");
   });
@@ -1025,7 +1210,7 @@ function connect() {
     const pnl = /平/.test(e.action) && e.realized != null ? ` ${fmtSigned(e.realized)} USDT` : "";
     const line = `${name} ${e.action} ${e.coin} ${e.long ? "做多" : "做空"} ${e.lev ?? ""}x${pnl}`;
     toast(line);
-    if (P.notify && "Notification" in window && Notification.permission === "granted") new Notification(`实盘播报 · ${name}`, { body: line, tag: e.id });
+    if (desktopEnabled() && "Notification" in window && Notification.permission === "granted") new Notification(`实盘播报 · ${name}`, { body: line, tag: e.id });
   });
   es.addEventListener("radar", (ev) => { radar = JSON.parse(ev.data); schedule("radar", "board"); });
   es.addEventListener("status", (ev) => {
@@ -1046,8 +1231,9 @@ function connect() {
   es.addEventListener("hello", () => { if (auth.loggedIn !== undefined) loadAll().catch(() => {}); });
 }
 
-applyTheme();
 renderTop();
-loadAll().catch((e) => toast(`读取失败：${e.message}`));
+const firstFeed = api("/api/feed");
+export const eagleEnabled = firstFeed.then(f => f.status.eagleEnabled !== false, () => false);
+loadAll(firstFeed).catch((e) => toast(`读取失败：${e.message}`));
 connect();
 setInterval(() => { schedule("board"); renderTicker(); }, 30_000); // 刷新活跃度柱和“今天/昨天”时间格式

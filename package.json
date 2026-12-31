@@ -4,8 +4,13 @@
   "private": true,
   "description": "本地飞书群看板：用 lark-cli 只读你的飞书群消息，在浏览器里多列展示",
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node server.mjs"
+  },
+  "dependencies": {
+    "web-push": "4.0.0"
   }
 }

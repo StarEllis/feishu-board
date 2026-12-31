@@ -1,11 +1,16 @@
 // 飞书群看板 · 本地服务：用 lark-cli（你本人的账号、只读）轮询群消息，给 public/ 里的页面提供数据。
 import http from "node:http";
+import { isIPv4 } from "node:net";
+import { networkInterfaces } from "node:os";
 import { readFileSync, writeFileSync, existsSync, mkdirSync, createReadStream, statSync, renameSync, unlinkSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { exec } from "node:child_process";
 import * as lark from "./lib/lark.mjs";
 import { extractAddresses, tokenInfo, candles, priceAt } from "./lib/market.mjs";
+import { EagleArchive } from "./lib/eagle.mjs";
+import { EagleAlerts } from "./lib/alerts.mjs";
+import { privateHttps } from "./lib/private-https.mjs";
 import { parseTrade } from "./lib/trader.mjs";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -13,6 +18,12 @@ const DATA = path.join(ROOT, "data");
 const IMG_DIR = path.join(DATA, "images");
 const STATE_FILE = path.join(DATA, "state.json");
 const PORT = Number(process.env.PORT) || 5178;
+const mobileFile = path.join(DATA, "mobile.json");
+const mobile = existsSync(mobileFile) ? JSON.parse(readFileSync(mobileFile, "utf8")) : null;
+const configFile = path.join(DATA, "board.json");
+const config = existsSync(configFile) ? JSON.parse(readFileSync(configFile, "utf8")) : {};
+const EAGLE_CHAT = process.env.FEISHU_BOARD_EAGLE_CHAT || config.eagleChatId || null;
+const pushEnabled = config.pushEnabled !== false;
 const BOARD_PAGE = 50;       // 看板上的群每轮取最新 50 条
 const SCAN_PAGE = 20;        // 其余群只抽地址，取最新 20 条
 const SCAN_EVERY_MS = 90_000;
@@ -52,23 +63,42 @@ for (const tr of S.traders.values()) {
   tr.live = null;
 }
 
+const eagle = new EagleArchive(path.join(DATA,"eagle.json"));
+let eagleLastSync = null;
+let eagleError = null;
+if (S.traders.has(EAGLE_CHAT) && !eagle.messages.size) S.traders.get(EAGLE_CHAT).backfilled = false;
+for (const signal of ["SIGTERM","SIGINT"]) process.once(signal,() => {
+  if (saveTimer) flushState();
+  eagle.flush();
+  process.exit(0);
+});
+function eagleView() { return {...eagle.view(),lastSync:eagleLastSync,error:eagleError}; }
+
 let saveTimer = null;
+function flushState() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  const addrs = {};
+  for (const [k, v] of S.addrs) addrs[k] = { ...v, mentions: v.mentions.slice(-60) };
+  const tmp = STATE_FILE + ".tmp";
+  writeFileSync(tmp, JSON.stringify({ board: S.board, addrs, traders: Object.fromEntries(S.traders) }), { mode: 0o600 });
+  renameSync(tmp, STATE_FILE);
+}
 function save() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    const addrs = {};
-    for (const [k, v] of S.addrs) addrs[k] = { ...v, mentions: v.mentions.slice(-60) };
-    const tmp = STATE_FILE + ".tmp";
-    writeFileSync(tmp, JSON.stringify({ board: S.board, addrs, traders: Object.fromEntries(S.traders) }));
-    renameSync(tmp, STATE_FILE);
-  }, 1500);
+  saveTimer = setTimeout(flushState, 1500);
 }
 
 // ---------- SSE ----------
-const clients = new Set();
+const clients = new Map();
+let secureUrl = () => null;
+const alerts = new EagleAlerts({ file:path.join(DATA,"eagle-alerts.json"), host:mobile?.httpsHost, emit, pushEnabled });
 function emit(type, data) {
   const line = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
-  for (const res of clients) res.write(line);
+  for (const [res, remote] of clients) {
+    if (remote && type === "auth") res.write(`event: auth\ndata: ${JSON.stringify(authView(true))}\n\n`);
+    else res.write(line);
+  }
 }
 
 // ---------- 认证 ----------
@@ -88,12 +118,21 @@ async function startLogin() {
   if (S.login.step === "config" || S.login.step === "auth") return;
   const seq = ++loginSeq;
   const alive = () => seq === loginSeq;
-  const setUrl = (url) => { S.login = { ...S.login, url }; emit("auth", authView()); openBrowser(url); };
+  const setUrl = (url) => {
+    S.login = { ...S.login, url };
+    emit("auth", authView());
+    // 创建应用与登录都由用户选择客户端，避免系统浏览器自动选用另一个账号。
+  };
   S.login = { step: "auth", url: null, error: null };
   emit("auth", authView());
   try {
     if (!S.bin) throw new Error("未找到 lark-cli，安装方法见 README");
     const cur = await refreshAuth();
+    if (!alive()) return;
+    if (cur.loggedIn) {
+      S.login = { step: "done", url: null, error: null };
+      return;
+    }
     if (!cur.app) {
       S.login = { ...S.login, step: "config" };
       const r = await lark.run(S.bin, ["config", "init", "--new"], {
@@ -113,7 +152,14 @@ async function startLogin() {
     setUrl(j.verification_url);
     const done = await lark.run(S.bin, ["auth", "login", "--device-code", j.device_code, "--json"], { timeout: 10 * 60_000, onSpawn: (c) => { loginChild = c; } });
     if (!alive()) return;
-    if (done.code !== 0) throw new Error((done.stderr || done.stdout).trim().split("\n").at(-1) || "授权未完成");
+    if (done.code !== 0) {
+      const reason = done.stderr + done.stdout;
+      if (done.signal || /expired|timeout|过期|超时/i.test(reason))
+        throw new Error("授权链接已过期，请重新点击「授权飞书」。");
+      if (/access.denied|permission|无权限|拒绝/i.test(reason))
+        throw new Error("飞书未允许本次授权，请确认当前账号有应用使用权限。");
+      throw new Error("飞书授权未完成，请检查网络和账号权限后重试。");
+    }
     S.login = { step: "done", url: null, error: null };
     await refreshAuth();
     log("飞书授权完成：", S.auth.user);
@@ -121,8 +167,10 @@ async function startLogin() {
   } catch (e) {
     if (alive()) S.login = { step: "error", url: null, error: e.message };
   } finally {
-    loginChild = null;
-    emit("auth", authView());
+    if (alive()) {
+      loginChild = null;
+      emit("auth", authView());
+    }
   }
 }
 
@@ -133,7 +181,9 @@ function cancelLogin() {
   emit("auth", authView());
 }
 
-const authView = () => ({ ...S.auth, login: S.login });
+const authView = (remote = false) => remote
+  ? { loggedIn: S.auth.loggedIn, remote: true }
+  : { ...S.auth, login: S.login };
 
 // ---------- 群与消息 ----------
 async function ensureChats(force = false) {
@@ -225,7 +275,7 @@ function recordTrade(chatId, msg, live) {
       tr.events.push(ev);
       tr.events.sort((a, b) => a.at - b.at);
       if (tr.events.length > 300) tr.events.shift();
-      if (live) emit("trade", { chatId, name: tr.name, ev });
+      if (live && chatId !== EAGLE_CHAT) emit("trade", { chatId, name: tr.name, ev });
     }
   }
   if (!tr.backfilled) void backfill(chatId);
@@ -308,7 +358,11 @@ async function backfill(chatId) {
       const params = { container_id_type: "chat", container_id: chatId, sort_type: "ByCreateTimeDesc", page_size: "50", with_sender_name: "true" };
       if (token) params.page_token = token;
       const d = await lark.apiGet(S.bin, "/open-apis/im/v1/messages", params);
-      for (const m of d?.items ?? []) if (m.msg_type !== "system") recordTrade(chatId, lark.renderMessage(m, chatId, S.auth.openId), false);
+      for (const m of d?.items ?? []) {
+        const msg = lark.renderMessage(m,chatId,S.auth.openId);
+        if (chatId === EAGLE_CHAT) eagle.ingest(msg,m.deleted === true);
+        if (!m.deleted && m.msg_type !== "system") recordTrade(chatId,msg,false);
+      }
       if (!d?.has_more || !d.page_token) break;
       token = d.page_token;
     }
@@ -330,23 +384,39 @@ async function pollChat(chatId, pageSize) {
   try {
     raw = await lark.listMessages(S.bin, chatId, pageSize);
     S.chatErr.delete(chatId);
+    if (chatId === EAGLE_CHAT) { eagleLastSync = Date.now(); eagleError = null; }
   } catch (e) {
+    if (chatId === EAGLE_CHAT) eagleError = e.message;
     const backoff = e.kind === "rate-limit" ? 30_000 : e.kind === "not-found" || e.kind === "forbidden" ? 10 * 60_000 : 15_000;
     S.chatErr.set(chatId, { error: e.message, until: Date.now() + backoff });
     if (e.kind === "auth") throw e;
     return [];
   }
   const fresh = [];
+  const signals = [];
   let traded = false;
   for (const m of raw) {
-    if (S.seen.has(m.message_id)) continue;
+    let msg;
+    if (chatId === EAGLE_CHAT) {
+      msg = lark.renderMessage(m,chatId,S.auth.openId);
+      eagle.ingest(msg,m.deleted === true);
+      const entry = eagle.messages.get(msg.id);
+      if (!m.deleted && entry?.kind === "signal") {
+        msg.isEagleSignal = true;
+        if (!S.seen.has(m.message_id)) signals.push(entry);
+      }
+    }
+    if (m.deleted || S.seen.has(m.message_id)) continue;
     S.seen.add(m.message_id);
     if (m.msg_type === "system") continue; // 入群/改名之类，不上看板
-    const msg = lark.renderMessage(m, chatId, S.auth.openId);
+    msg ??= lark.renderMessage(m, chatId, S.auth.openId);
     fresh.push(msg);
     if (recordTrade(chatId, msg, true)) { traded = true; continue; }
     for (const addr of extractAddresses(msg.text)) recordAddress(addr, msg);
     recordText(msg);
+  }
+  for (const entry of signals.sort((a,b)=>a.at-b.at)) {
+    try { alerts.accept(entry); } catch { log("熬鹰提醒保存失败，请检查磁盘"); }
   }
   if (traded) emit("traders", tradersView());
   if (fresh.length) {
@@ -376,11 +446,18 @@ async function loop() {
   await refreshAuth();
   log(S.auth.loggedIn ? `已登录飞书：${S.auth.user}` : "飞书未授权，请在页面上点「授权飞书」");
   for (;;) {
-    if (!S.auth.loggedIn) { await sleep(3000); await refreshAuth(); continue; }
+    if (!S.auth.loggedIn) {
+      await sleep(3000);
+      await refreshAuth();
+      if (S.auth.loggedIn) emit("auth", authView());
+      continue;
+    }
     const t0 = Date.now();
     try {
       await ensureChats();
       const board = S.board.filter((id) => S.chats.some((c) => c.id === id));
+      // 即使用户在界面中移除了熬鹰群，后台订阅也继续轮询。
+      if (alerts.state.kinds.length && !board.includes(EAGLE_CHAT) && S.chats.some(c=>c.id===EAGLE_CHAT)) board.push(EAGLE_CHAT);
       await pool(board, 6, async (id) => {
         const fresh = await pollChat(id, BOARD_PAGE);
         if (fresh.length) emit("msgs", { chatId: id, items: withParents(fresh) });
@@ -404,7 +481,10 @@ async function loop() {
     } catch (e) {
       S.round = { ...S.round, error: e.message, at: Date.now() };
       log("本轮出错：", e.message);
-      if (e.kind === "auth") await refreshAuth();
+      if (e.kind === "auth") {
+        await refreshAuth();
+        if (!S.auth.loggedIn) emit("auth", authView());
+      }
     }
     emit("status", statusView());
     await sleep(Math.max(1500, 4000 - (Date.now() - t0)));
@@ -416,7 +496,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function statusView() {
   const errors = {};
   for (const [id, e] of S.chatErr) errors[id] = e.error;
-  return { round: S.round, errors, scanning: S.chats.length - S.board.length };
+  return { round: S.round, errors, scanning: S.chats.length - S.board.length, pushEnabled, eagleEnabled:!!EAGLE_CHAT };
 }
 
 function radarView() {
@@ -517,6 +597,7 @@ async function tokenDetail(addr, range) {
 // ---------- HTTP ----------
 const deadImages = new Map();
 const MIME = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif" };
+MIME[".webmanifest"] = "application/manifest+json";
 
 function send(res, code, body) {
   res.writeHead(code, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
@@ -529,22 +610,66 @@ async function readBody(req) {
   return s ? JSON.parse(s) : {};
 }
 
-const server = http.createServer(async (req, res) => {
+async function serveBoard(req, res, remote) {
+  const host = req.headers.host;
+  const secure = !!req.socket.encrypted;
+  const allowedHosts = secure ? [`${mobile.httpsHost}:8443`] : remote ? [`${mobile.address}:${PORT}`] : [`127.0.0.1:${PORT}`, `localhost:${PORT}`];
+  if (!allowedHosts.includes(host)) return send(res, 403, {error:"forbidden"});
+  if (remote && req.socket.remoteAddress !== mobile.address && !mobile.devices.includes(req.socket.remoteAddress)) {
+    return send(res, 403, {error:"此设备未获准访问"});
+  }
+  const origin = (secure ? "https://" : "http://") + host;
+  if (req.headers.origin && req.headers.origin !== origin) return send(res, 403, {error:"forbidden"});
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
   const url = new URL(req.url, "http://localhost");
   const p = url.pathname;
   try {
-    // 只接受本机页面的写请求
-    if (req.method !== "GET" && req.headers.origin && !/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(req.headers.origin)) return send(res, 403, { error: "forbidden" });
+    if (p.startsWith("/api/alerts/")) {
+      const device = secure ? req.socket.remoteAddress : null;
+      const describe = () => ({ ...alerts.info(device), secureUrl:secureUrl(), secure });
+      if (p === "/api/alerts/status" && req.method === "GET") return send(res,200,describe());
+      if (req.headers.origin !== origin || !/^application\/json\b/i.test(req.headers["content-type"] || "")) {
+        return send(res,403,{error:"请从看板内操作"});
+      }
+      if (p === "/api/alerts/rules" && req.method === "PUT") {
+        if (!alerts.setKinds((await readBody(req)).kinds)) return send(res,400,{error:"提醒类型无效"});
+        return send(res,200,describe());
+      }
+      if (!secure || !mobile.devices.includes(device)) return send(res,403,{error:"请使用已授权 iPhone 的 HTTPS 看板"});
+      if (!pushEnabled && req.method !== "DELETE") return send(res,403,{error:"此看板已停用推送"});
+      if (p === "/api/alerts/subscription" && req.method === "PUT") {
+        if (!alerts.subscribe(device,(await readBody(req)).subscription)) return send(res,400,{error:"无效的 Apple 推送订阅"});
+        return send(res,200,describe());
+      }
+      if (p === "/api/alerts/subscription" && req.method === "DELETE") {
+        const {subscriptionKey} = await readBody(req);
+        if (!alerts.unsubscribe(device,subscriptionKey)) return send(res,409,{error:"订阅已变更，请重新打开提醒面板"});
+        return send(res,200,describe());
+      }
+      if (p === "/api/alerts/test" && req.method === "POST") {
+        const result=await alerts.test(device);
+        if (result === "sent") return send(res,200,describe());
+        return send(res, result === "wait" ? 429 : 400, {error:result === "wait" ? "请间隔 15 秒再测试" :
+          result === "gone" ? "推送订阅已失效，请重新开启" : "Apple 推送暂未接收，请稍后重试"});
+      }
+      return send(res,404,{error:"not found"});
+    }
+    // 手机可以调整看板列，飞书授权只允许在 Mac 上操作。
+    if (remote && req.method !== "GET" &&
+        !(req.method === "PUT" && p === "/api/board" && req.headers.origin === origin)) {
+      return send(res, 403, {error:"请在 Mac 上操作"});
+    }
 
     if (p === "/api/events") {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
       res.write(`event: hello\ndata: {}\n\n`);
-      clients.add(res);
+      clients.set(res, remote);
       const ping = setInterval(() => res.write(": ping\n\n"), 20_000);
       req.on("close", () => { clearInterval(ping); clients.delete(res); });
       return;
     }
-    if (p === "/api/auth" && req.method === "GET") return send(res, 200, authView());
+    if (p === "/api/auth" && req.method === "GET") return send(res, 200, authView(remote));
     if (p === "/api/login" && req.method === "POST") { void startLogin(); return send(res, 200, { ok: true }); }
     if (p === "/api/login/cancel" && req.method === "POST") { cancelLogin(); return send(res, 200, { ok: true }); }
     if (p === "/api/chats") {
@@ -564,7 +689,7 @@ const server = http.createServer(async (req, res) => {
     if (p === "/api/feed") {
       const chats = {};
       for (const id of S.board) chats[id] = withParents(S.msgs.get(id) ?? []);
-      return send(res, 200, { board: S.board, chats, radar: radarView(), status: statusView(), auth: authView(), traders: tradersView() });
+      return send(res, 200, { board: S.board, chats, radar: radarView(), status: statusView(), auth: authView(remote), traders: tradersView() });
     }
     if (p === "/api/search") {
       const q = (url.searchParams.get("q") ?? "").trim();
@@ -587,6 +712,7 @@ const server = http.createServer(async (req, res) => {
       }
       return send(res, 200, { items });
     }
+    if (p === "/api/eagle" && req.method === "GET") return send(res,200,eagleView());
     if (p === "/api/trade") {
       const d = tradeDetail(url.searchParams.get("chat") ?? "", url.searchParams.get("id"), url.searchParams.get("key"));
       return d ? send(res, 200, d) : send(res, 404, { error: "没找到这笔交易" });
@@ -615,6 +741,7 @@ const server = http.createServer(async (req, res) => {
 
     // 静态文件
     const rel = p === "/" ? "index.html" : decodeURIComponent(p.slice(1));
+    if (remote && !["index.html","app.js","eagle.js","binance.js","alerts.js","style.css","sw.js","manifest.webmanifest","apple-touch-icon.png","icon-192.png","icon-512.png"].includes(rel)) return send(res, 404, {error:"not found"});
     const file = path.join(ROOT, "public", rel);
     if (!file.startsWith(path.join(ROOT, "public")) || !existsSync(file) || !statSync(file).isFile()) return send(res, 404, { error: "not found" });
     res.writeHead(200, { "content-type": MIME[path.extname(file)] ?? "application/octet-stream", "cache-control": "no-store" });
@@ -623,9 +750,52 @@ const server = http.createServer(async (req, res) => {
     log("请求出错", p, e.message);
     if (!res.headersSent) send(res, 500, { error: e.message });
   }
-});
+}
 
+// 登录或唤醒后，Tailscale 的虚拟网卡可能稍晚出现。始终只监听配置的私网地址。
+function watchMobile() {
+  if (!mobile || !isIPv4(mobile.address) || !/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(mobile.address) ||
+      !Array.isArray(mobile.devices)) return;
+  let phone = null, lastError = null;
+  function reconcile() {
+    const online = Object.values(networkInterfaces()).some(list => list?.some(i => i.address === mobile.address));
+    if (!online) {
+      if (phone) {
+        phone.close();
+        phone.closeAllConnections();
+        phone = null;
+      }
+      if (lastError !== "offline") log("等待 Tailscale 连接，电脑端仍可使用");
+      lastError = "offline";
+      return;
+    }
+    if (phone) return;
+    const next = http.createServer((req, res) => serveBoard(req, res, true));
+    phone = next;
+    next.on("error", e => {
+      if (phone !== next) return;
+      if (lastError !== e.code) log("手机端监听失败，将自动重试", e.code);
+      lastError = e.code;
+      next.close();
+      phone = null;
+    });
+    next.listen(PORT, mobile.address, () => {
+      lastError = null;
+      log(`手机看板 http://${mobile.address}:${PORT}`);
+    });
+  }
+  reconcile();
+  setInterval(reconcile, 10_000).unref();
+}
+
+const server = http.createServer((req, res) => serveBoard(req, res, false));
 server.listen(PORT, "127.0.0.1", () => {
+  if (process.env.FEISHU_BOARD_BACKGROUND === "1") {
+    writeFileSync(path.join(DATA, "server.pid"), process.pid + "\n", { mode: 0o600 });
+  }
+  if (process.env.FEISHU_BOARD_HTTPS_ONLY !== "1") watchMobile();
+  secureUrl = privateHttps(DATA,mobile,(req,res)=>serveBoard(req,res,true));
+  if (pushEnabled) setInterval(()=>void alerts.drain(),5000).unref();
   const url = `http://127.0.0.1:${PORT}`;
   log(`飞书群看板已启动：${url}`);
   if (!process.argv.includes("--no-open")) openBrowser(url);

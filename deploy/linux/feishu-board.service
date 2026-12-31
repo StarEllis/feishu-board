@@ -1,0 +1,44 @@
+[Unit]
+Description=Feishu Board (private)
+After=network-online.target tailscaled.service
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=12
+
+[Service]
+User=feishu-board
+Group=feishu-board
+WorkingDirectory=/opt/feishu-board
+ExecStart=/opt/feishu-board/bin/node /opt/feishu-board/server.mjs --no-open
+Environment=HOME=/var/lib/feishu-board
+Environment=PATH=/opt/feishu-board/bin:/usr/bin:/bin
+Environment=PORT=15178
+Environment=FEISHU_BOARD_BACKGROUND=1
+Environment=FEISHU_BOARD_LARK_CLI=/opt/feishu-board/bin/lark-cli
+Environment=FEISHU_BOARD_TLS_DIR=/etc/feishu-board/tls
+Environment=FEISHU_BOARD_HTTPS_ONLY=1
+Environment=TZ=Asia/Shanghai
+Restart=always
+RestartSec=10
+TimeoutStopSec=30
+UMask=0077
+StateDirectory=feishu-board
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictRealtime=true
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

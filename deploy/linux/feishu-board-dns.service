@@ -1,0 +1,11 @@
+[Unit]
+Description=Preserve Alibaba Cloud DNS replies on the Tailscale host
+After=tailscaled.service
+Before=feishu-board-cert.service feishu-board.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/feishu-board/deploy/linux/aliyun-dns.sh
+
+[Install]
+WantedBy=tailscaled.service
