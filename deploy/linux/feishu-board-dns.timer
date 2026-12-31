@@ -1,0 +1,8 @@
+[Unit]
+Description=Restore Alibaba Cloud DNS exceptions if the Tailscale chain is regenerated
+[Timer]
+OnBootSec=5
+OnUnitActiveSec=60
+AccuracySec=5s
+[Install]
+WantedBy=timers.target

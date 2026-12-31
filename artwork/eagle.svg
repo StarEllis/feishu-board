@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>飞书群看板 · 熬鹰</title>
+  <defs>
+    <linearGradient id="sky" x1=".1" y1="0" x2=".85" y2="1">
+      <stop stop-color="#0db88b"/><stop offset=".51" stop-color="#057762"/><stop offset="1" stop-color="#023837"/>
+    </linearGradient>
+    <radialGradient id="light" cx="0" cy="0" r="1">
+      <stop stop-color="#7bffcc" stop-opacity=".47"/><stop offset=".7" stop-color="#44fed4" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="wing" x1="0" y1="0" x2=".82" y2="1">
+      <stop stop-color="#5cddbe"/><stop offset=".56" stop-color="#aeffdc"/><stop offset="1" stop-color="#39cdaf"/>
+    </linearGradient>
+    <linearGradient id="head" x1=".45" y1=".3" x2=".56" y2="1">
+      <stop stop-color="white"/><stop offset=".55" stop-color="#f7fffc"/><stop offset="1" stop-color="#b3f7e4"/>
+    </linearGradient>
+    <linearGradient id="gold" x1=".13" y1="0" x2=".9" y2=".76">
+      <stop stop-color="#fff5ad"/><stop offset=".6" stop-color="#ffcb4c"/><stop offset="1" stop-color="#ff9d32"/>
+    </linearGradient>
+    <filter id="shade" x="-25%" y="-25%" width="150%" height="160%">
+      <feGaussianBlur stdDeviation="9"/>
+    </filter>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h512v512H0z"/>
+  <path fill="url(#light)" d="M0 0h512v512H0z"/>
+  <g fill="none" stroke="#bcffe5">
+    <circle cx="522" cy="-10" r="287" stroke-width="85" opacity=".042"/>
+    <circle cx="522" cy="-10" r="208" stroke-width="73" opacity=".068"/>
+    <circle cx="522" cy="-10" r="171" stroke-width="2" opacity=".18"/>
+    <circle cx="522" cy="-10" r="337" stroke-width="16" opacity=".037"/>
+  </g>
+  <path fill="#002e30" opacity=".36" filter="url(#shade)" transform="translate(0 14)" d="M65 237c86-40 115-127 216-127 49 0 79 27 97 72 46 9 68 43 48 102-6-35-34-52-77-46-51 34-74 91-76 166-31-31-44-85-26-128q-32 40-42 100l-48-22 40-51-81 32 35-54-46 25q28-51 77-81z"/>
+  <path fill="url(#wing)" d="M116 335q25-51 75-84l138-32c-60 42-113 105-124 157l-48-22 40-51z"/>
+  <path fill="url(#head)" d="M65 237c86-40 115-127 216-127 49 0 79 27 97 72l-24 49c-51 34-79 98-81 173-41-42-46-103-11-153-53 8-109 26-157 55 18-34 46-63 77-81z"/>
+  <path fill="#044540" d="M238 164c54 18 99 31 140 18l-19 44c-21-2-36 11-49 26l1-24q-33-4-45-38z"/>
+  <path fill="#ffc64d" d="M284 195l47 9c-19 17-39 12-47-9z"/>
+  <path fill="url(#gold)" d="M377 182c46 9 69 43 49 102-6-39-39-54-91-43z"/>
+</svg>
